@@ -104,7 +104,8 @@ async function lookupLastFm(
   artist: string,
   album: string,
 ): Promise<string | undefined> {
-  if (!apiKey) return undefined;
+  // Without Pro this only produces 403s, so skip it unless Last.fm is the chosen source.
+  if (!apiKey || import.meta.env.VITE_MUSIC_PROVIDER !== 'lastfm') return undefined;
   const params = new URLSearchParams({
     method: 'album.getinfo',
     api_key: apiKey,

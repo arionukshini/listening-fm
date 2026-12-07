@@ -76,7 +76,7 @@ export class ListenBrainzProvider implements MusicProvider {
     const listens = ((await listensRes.json()) as LbResponse).payload?.listens ?? [];
     const playing = nowRes.ok ? ((await nowRes.json()) as LbResponse).payload?.listens ?? [] : [];
 
-    const recent = listens.map((l, i) => toTrack(l, false, i));
+    const recent = listens.slice(0, this.limit).map((l, i) => toTrack(l, false, i));
 
     if (playing[0]) {
       const nowTrack = toTrack(playing[0], true, 0);

@@ -71,9 +71,10 @@ export class StatsFmProvider implements MusicProvider {
     // "current" can 4xx for private profiles even when recent works; treat as not playing.
     const currentData: StatsFmCurrent = currentRes.ok ? await currentRes.json() : { item: null };
 
-    const recent = (recentData.items ?? []).map((i) =>
-      toTrack(i.track, Date.parse(i.endTime), false),
-    );
+    // stats.fm ignores `limit` and returns ~50 streams, so cap it here.
+    const recent = (recentData.items ?? [])
+      .slice(0, this.limit)
+      .map((i) => toTrack(i.track, Date.parse(i.endTime), false));
 
     const live = currentData.item;
     if (live?.isPlaying && live.track) {
