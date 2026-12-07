@@ -80,12 +80,20 @@ one of two ways:
 
 **Fastest: the "Update Albums" GitHub Action.** Repo → **Actions** tab →
 **Update Albums** → **Run workflow**. Fill in list (recent / top5), title,
-artist, score — it updates `aoty.json`, commits it, and deploys the new
-commit in the same workflow. There is no second deploy action to run. No
-local git, no editing JSON by hand, works from a phone browser. Re-submitting
-the same title/artist updates that entry instead of duplicating it;
-`topOfYear` keeps itself sorted and capped at the top 5 by score,
-`recentlyReviewed` keeps the 3 most recent.
+artist, score — it updates `aoty.json`, finds the cover, commits it, and
+deploys the new commit in the same workflow. There is no second deploy action
+to run. No local git, no editing JSON by hand, works from a phone browser.
+Re-submitting the same title/artist updates that entry instead of duplicating
+it (keeping its link and cover); `topOfYear` keeps itself sorted and capped at
+the top 5 by score, `recentlyReviewed` keeps the 3 most recent.
+
+- **Remove an album:** pick `remove` as the list, fill in title and artist.
+- **Covers:** leave `art` blank and the workflow finds the cover itself
+  (Spotify's catalog via stats.fm, then iTunes) and saves it. For SoundCloud
+  releases, paste the SoundCloud page link into `art` and it grabs that cover.
+- **Retry missing covers:** run it with every field blank.
+- **Check the result:** open the finished run. Its summary shows both panels
+  as they now are, with covers and where each cover came from.
 
 For several albums at once, leave the single-album fields blank and paste one
 line per album into the **albums** field using this format:
@@ -93,9 +101,10 @@ line per album into the **albums** field using this format:
 ```text
 recent | Album title | Artist | 85 | https://www.albumoftheyear.org/album/... | optional-art-url
 top5 | Another album | Artist | 92 | https://www.albumoftheyear.org/album/...
+remove | Old album | Artist
 ```
 
-The first `recent` line is treated as the newest. All lines are committed and
+Lines apply in the order written, and the first `recent` line is treated as the newest. All lines are committed and
 deployed together, so a batch only waits for one build.
 
 This is a one-click *push*, not a background *poll* — nothing watches AOTY
@@ -123,13 +132,13 @@ on each entry.
 - **`url`** — add the album page or your specific review/rating page so the
   row opens that entry directly. If omitted, it links to your overall AOTY
   profile.
-- **`art`** — leave it out and the page looks it up automatically at load
-  time via Last.fm's `album.getinfo` (`src/utils/albumArt.ts`), using the
-  same API key as the rest of the site. If Last.fm doesn't recognize the
-  exact title, it retries once with a trailing edition suffix like
-  "(2024 reissue)" or "(Digital Deluxe)" stripped off. If it still can't
-  find anything, the row falls back to a plain placeholder — just set `art`
-  by hand on that entry to override it.
+- **`art`** — the Update Albums workflow fills this in for you (see above).
+  If it's still missing, the page also tries at load time
+  (`src/utils/albumArt.ts`): stats.fm (Spotify's catalog), then iTunes,
+  then Last.fm only if `VITE_MUSIC_PROVIDER=lastfm` (needs Last.fm Pro).
+  Each retries once with a trailing edition suffix like "(2024 reissue)"
+  stripped off. If nothing matches, the row shows a plain placeholder — set
+  `art` by hand to override it.
 
 Either panel disappears automatically if you leave its list empty.
 

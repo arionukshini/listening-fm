@@ -1,15 +1,17 @@
 name: Update Albums
+run-name: "Update Albums: ${{ inputs.albums != '' && 'bulk update' || inputs.title != '' && format('{0} {1} - {2}', inputs.list, inputs.title, inputs.artist) || 'retry missing covers' }}"
 
 on:
   workflow_dispatch:
     inputs:
       list:
-        description: 'Which panel?'
+        description: 'Which panel? (remove = take this album off both panels)'
         required: false
         type: choice
         options:
           - recent
           - top5
+          - remove
         default: recent
       title:
         description: 'Album title'
@@ -28,7 +30,7 @@ on:
         required: false
         type: string
       art:
-        description: '(optional) cover art URL override — leave blank to auto-resolve via Last.fm'
+        description: '(optional) cover image URL or SoundCloud link — blank finds it automatically (Spotify catalog, then iTunes)'
         required: false
         type: string
       year:
@@ -36,7 +38,7 @@ on:
         required: false
         type: string
       albums:
-        description: 'Optional bulk mode: one per line as list | title | artist | score | url | art'
+        description: 'Optional bulk mode: one per line as list | title | artist | score | url | art (remove | title | artist to delete)'
         required: false
         type: string
 
@@ -50,11 +52,11 @@ jobs:
       changed: ${{ steps.commit.outputs.changed }}
       commit_sha: ${{ steps.commit.outputs.commit_sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Update aoty.json
         run: node scripts/update-aoty.mjs
