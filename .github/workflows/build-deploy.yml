@@ -45,6 +45,9 @@ jobs:
       - name: Build
         run: npm run build
         env:
+          VITE_MUSIC_PROVIDER: ${{ secrets.VITE_MUSIC_PROVIDER }}
+          VITE_STATSFM_USERNAME: ${{ secrets.VITE_STATSFM_USERNAME }}
+          VITE_LISTENBRAINZ_USERNAME: ${{ secrets.VITE_LISTENBRAINZ_USERNAME }}
           VITE_LASTFM_API_KEY: ${{ secrets.VITE_LASTFM_API_KEY }}
           VITE_LASTFM_USERNAME: ${{ secrets.VITE_LASTFM_USERNAME }}
           VITE_DISPLAY_NAME: ${{ secrets.VITE_DISPLAY_NAME }}

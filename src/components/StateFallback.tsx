@@ -9,7 +9,7 @@ const COPY: Record<StateFallbackProps['kind'], { title: string; body: string }> 
   },
   error: {
     title: 'Signal lost',
-    body: 'Couldn\u2019t reach Last.fm right now. This will retry automatically.',
+    body: 'Couldn\u2019t reach the music service right now. This will retry automatically.',
   },
   empty: {
     title: 'Nothing played yet',
@@ -17,7 +17,7 @@ const COPY: Record<StateFallbackProps['kind'], { title: string; body: string }> 
   },
   unconfigured: {
     title: 'Not connected yet',
-    body: 'Add a Last.fm username and API key in your environment to bring this page to life.',
+    body: 'Set VITE_MUSIC_PROVIDER and that service’s username in your environment to bring this page to life.',
   },
 };
 

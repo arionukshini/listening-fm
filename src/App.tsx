@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { LastFmProvider } from './providers/LastFmProvider';
+import { createProvider } from './providers';
 import { useNowPlaying } from './hooks/useNowPlaying';
 import { useAlbumArt } from './hooks/useAlbumArt';
 import { albumArtKey } from './utils/albumArt';
@@ -17,14 +17,10 @@ import { StateFallback } from './components/StateFallback';
 import { RecentlyReviewed } from './components/RecentlyReviewed';
 import { TopAlbumsOfYear } from './components/TopAlbumsOfYear';
 
-const API_KEY = import.meta.env.VITE_LASTFM_API_KEY || '';
 const aoty = aotyData as AotyData;
 
 export default function App() {
-  const provider = useMemo(
-    () => new LastFmProvider(profile.lastfmUsername, API_KEY),
-    [],
-  );
+  const provider = useMemo(() => createProvider(), []);
   const { status, current, recent, error } = useNowPlaying(provider, POLL_INTERVAL_MS);
   const recentReviewedEntries = useMemo(
     () => aoty.recentlyReviewed.slice(0, RECENT_REVIEWED_CAP),
@@ -39,7 +35,7 @@ export default function App() {
   const hasAotyContent = recentReviewedEntries.length > 0 || aoty.topOfYear.length > 0;
 
   // Cover art: use whatever's hand-set in aoty.json, else try to resolve it
-  // live from Last.fm (a public API — not AOTY scraping; see README).
+  // live from public APIs (iTunes Search / Last.fm — not AOTY scraping; see README).
   const recentArt = useAlbumArt(recentReviewedEntries);
   const topArt = useAlbumArt(aoty.topOfYear);
   const recentlyReviewed = useMemo(
