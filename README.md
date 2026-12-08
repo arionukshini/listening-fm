@@ -89,9 +89,18 @@ the top 5 by score, `recentlyReviewed` keeps the 3 most recent.
 
 - **Remove an album:** pick `remove` as the list, fill in title and artist.
 - **Covers:** leave `art` blank and the workflow finds the cover itself
-  (Spotify's catalog via stats.fm, then iTunes) and saves it. For SoundCloud
-  releases, paste the SoundCloud page link into `art` and it grabs that cover.
+  (Spotify's catalog via stats.fm, then iTunes) and saves it. Or put in:
+  - a SoundCloud link: uses that release's cover (for SoundCloud-only drops)
+  - an image link: uses that image
+  - `auto`: looks the cover up again (if the saved one is wrong)
+  - `none`: shows no cover
+- **New year:** put the new year (e.g. `2027`) in **year**. The Top 5 starts
+  fresh for that year, and the old year's list is saved under `archive` in
+  `aoty.json`. Switching back to an old year brings its list back. You can
+  fill in an album in the same run and it goes into the new year's list.
 - **Retry missing covers:** run it with every field blank.
+- **Mistakes are safe:** a bad score, link or year stops the run before
+  anything changes, and the run summary says which field to fix.
 - **Check the result:** open the finished run. Its summary shows both panels
   as they now are, with covers and where each cover came from.
 
@@ -144,23 +153,22 @@ Either panel disappears automatically if you leave its list empty.
 
 ## Deploying to GitHub Pages
 
-The actual build-and-deploy steps live in `.github/workflows/build-deploy.yml`,
-a reusable workflow. Two things call it: `deploy.yml` (on every push to
-`main`), and `update-albums.yml` (right after it commits an album update) —
-both end up running the same build. To turn it on:
+Everything is in `.github/workflows/deploy.yml`. It runs on every push to
+`main` (except README-only changes), from the Actions tab, and from
+`update-albums.yml` right after it commits an album update. To turn it on:
 
 1. **Push this repo to GitHub.**
 2. **Add your env values as repo secrets** — Settings → Secrets and variables
-   → Actions → New repository secret — one for each of `VITE_LASTFM_API_KEY`,
-   `VITE_LASTFM_USERNAME`, `VITE_DISPLAY_NAME`, `VITE_SPOTIFY_URL`,
-   `VITE_AOTY_URL`, `VITE_POLL_INTERVAL_MS`.
+   → Actions → New repository secret — one for each of `VITE_MUSIC_PROVIDER`,
+   `VITE_STATSFM_USERNAME`, `VITE_LASTFM_USERNAME`, `VITE_DISPLAY_NAME`,
+   `VITE_SPOTIFY_URL`, `VITE_AOTY_URL`, `VITE_POLL_INTERVAL_MS`.
 
    Faster: with the [GitHub CLI](https://cli.github.com) installed and
    authenticated (`gh auth login`), fill in a real `.env` (drop any line
    you're leaving blank) and run `gh secret set --env-file .env` from the
    repo folder — it creates all of them in one shot. Check with
    `gh secret list`.
-3. **Set the base path** in `.github/workflows/build-deploy.yml`:
+3. **Set the base path** in `.github/workflows/deploy.yml`:
    - Repo is a *project* page (site will live at `username.github.io/repo-name/`) →
      keep `VITE_BASE_PATH: /repo-name/`, matching your actual repo name.
    - Repo is a *user/org* page (named exactly `username.github.io`) or you're
@@ -174,11 +182,11 @@ If `main` has branch protection rules requiring pull requests, the "Update
 Albums" workflow (which pushes straight to `main`) will fail — it needs
 direct push access, same as you'd use locally.
 
-**Why `build-deploy.yml` is split out:** a push made by the Actions bot's
-own default token doesn't trigger other workflows' `on: push` — GitHub
-blocks that specifically to prevent infinite workflow loops. The update
-workflow therefore calls the reusable build/deploy job itself and passes the
-exact commit it just pushed, so the first deploy contains the new album data.
+**Why Update Albums calls `deploy.yml` itself:** a push made by the Actions
+bot's own default token doesn't trigger other workflows' `on: push` — GitHub
+blocks that to prevent infinite workflow loops. So the update workflow calls
+`deploy.yml` directly with the exact commit it just pushed, so the deploy
+contains the new album data.
 
 **Heads up:** Vite inlines `VITE_*` env vars into the built JS at compile
 time. That means once deployed, your Last.fm API key is visible to anyone

@@ -39,11 +39,11 @@ export default function App() {
   const recentArt = useAlbumArt(recentReviewedEntries);
   const topArt = useAlbumArt(aoty.topOfYear);
   const recentlyReviewed = useMemo(
-    () => recentReviewedEntries.map((a) => ({ ...a, art: a.art || recentArt[albumArtKey(a)] })),
+    () => recentReviewedEntries.map((a) => ({ ...a, art: a.art ?? recentArt[albumArtKey(a)] })),
     [recentArt, recentReviewedEntries],
   );
   const topOfYear = useMemo(
-    () => aoty.topOfYear.map((a) => ({ ...a, art: a.art || topArt[albumArtKey(a)] })),
+    () => aoty.topOfYear.map((a) => ({ ...a, art: a.art ?? topArt[albumArtKey(a)] })),
     [topArt],
   );
 

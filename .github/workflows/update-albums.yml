@@ -1,55 +1,48 @@
 name: Update Albums
-run-name: "Update Albums: ${{ inputs.albums != '' && 'bulk update' || inputs.title != '' && format('{0} {1} - {2}', inputs.list, inputs.title, inputs.artist) || 'retry missing covers' }}"
+run-name: "Update Albums: ${{ inputs.albums != '' && 'bulk update' || inputs.title != '' && format('{0} {1} - {2}', inputs.list, inputs.title, inputs.artist) || inputs.year != '' && format('year {0}', inputs.year) || 'retry missing covers' }}"
 
 on:
   workflow_dispatch:
     inputs:
       list:
-        description: 'Which panel? (remove = take this album off both panels)'
-        required: false
+        description: 'Panel: recent, top5, or remove (takes the album off both)'
         type: choice
-        options:
-          - recent
-          - top5
-          - remove
+        options: [recent, top5, remove]
         default: recent
       title:
         description: 'Album title'
-        required: false
         type: string
       artist:
         description: 'Artist'
-        required: false
         type: string
       score:
-        description: 'Score, 0-100'
-        required: false
+        description: 'Score, 0-100 (not needed for remove)'
         type: string
       url:
-        description: '(optional) direct AOTY album/review link — blank uses your AOTY profile'
-        required: false
+        description: '(optional) AOTY album or review link'
         type: string
       art:
-        description: '(optional) cover image URL or SoundCloud link — blank finds it automatically (Spotify catalog, then iTunes)'
-        required: false
+        description: '(optional) cover: blank = find it, image or SoundCloud link, "auto" = find again, "none" = no cover'
         type: string
       year:
-        description: '(optional) only needed to change the "Top Albums of ____" year label'
-        required: false
+        description: '(optional) Top 5 year, e.g. 2027: starts a fresh list and saves the old one'
         type: string
       albums:
-        description: 'Optional bulk mode: one per line as list | title | artist | score | url | art (remove | title | artist to delete)'
-        required: false
+        description: '(optional) bulk: one per line, list | title | artist | score | url | art'
         type: string
 
 permissions:
   contents: write
 
+# Runs queue up instead of racing each other to push.
+concurrency:
+  group: update-albums
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
     outputs:
-      changed: ${{ steps.commit.outputs.changed }}
       commit_sha: ${{ steps.commit.outputs.commit_sha }}
     steps:
       - uses: actions/checkout@v7
@@ -73,31 +66,30 @@ jobs:
       - name: Commit and push
         id: commit
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add src/data/aoty.json
           if git diff --cached --quiet; then
-            echo "No changes"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No changes to commit."
             exit 0
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "data: update AOTY albums"
-          git push origin HEAD:main
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          # main may have moved since checkout; rebase onto it before pushing.
+          for attempt in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && break
+            if [ "$attempt" = 3 ]; then echo "::error::Couldn't push after 3 tries."; exit 1; fi
+            sleep 5
+          done
           echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  # The push above won't trigger deploy.yml on its own — GitHub doesn't let
-  # a push made with the default GITHUB_TOKEN trigger other workflows, to
-  # prevent infinite loops. So this calls the same build/deploy directly
-  # instead of hoping the push event fires it.
   deploy:
     needs: update
-    if: needs.update.outputs.changed == 'true'
+    if: needs.update.outputs.commit_sha != ''
     permissions:
       contents: read
       pages: write
       id-token: write
-    uses: ./.github/workflows/build-deploy.yml
+    uses: ./.github/workflows/deploy.yml
     with:
       ref: ${{ needs.update.outputs.commit_sha }}
     secrets: inherit

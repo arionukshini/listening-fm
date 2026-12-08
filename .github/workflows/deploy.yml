@@ -1,17 +1,70 @@
-name: Deploy to GitHub Pages
+name: Deploy
 
+# Runs on every push to main, from the Actions tab, and from Update Albums
+# (its bot pushes can't trigger `on: push`, so it calls this directly).
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '.claude/**'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; a newer one waits instead of cancelling a deploy halfway.
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  call-build-deploy:
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/build-deploy.yml
-    with:
-      ref: ${{ github.sha }}
-    secrets: inherit
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+        env:
+          VITE_BASE_PATH: /listening-fm/
+          VITE_MUSIC_PROVIDER: ${{ secrets.VITE_MUSIC_PROVIDER }}
+          VITE_STATSFM_USERNAME: ${{ secrets.VITE_STATSFM_USERNAME }}
+          VITE_LASTFM_USERNAME: ${{ secrets.VITE_LASTFM_USERNAME }}
+          VITE_DISPLAY_NAME: ${{ secrets.VITE_DISPLAY_NAME }}
+          VITE_SPOTIFY_URL: ${{ secrets.VITE_SPOTIFY_URL }}
+          VITE_AOTY_URL: ${{ secrets.VITE_AOTY_URL }}
+          VITE_POLL_INTERVAL_MS: ${{ secrets.VITE_POLL_INTERVAL_MS }}
+          # Only needed if VITE_MUSIC_PROVIDER is switched to one of these:
+          VITE_LISTENBRAINZ_USERNAME: ${{ secrets.VITE_LISTENBRAINZ_USERNAME }}
+          VITE_LASTFM_API_KEY: ${{ secrets.VITE_LASTFM_API_KEY }}
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

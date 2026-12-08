@@ -10,8 +10,11 @@ export interface AotyAlbumEntry {
   artist: string;
   /** AOTY score, 0–100. */
   score: number;
-  /** Album cover URL. Omit it and the UI falls back to a plain placeholder. */
-  art?: string;
+  /**
+   * Album cover URL. Missing: the page tries to look it up, else shows a
+   * plain placeholder. null: deliberately no cover (art "none" in Update Albums).
+   */
+  art?: string | null;
   /** Direct AOTY album page or deep link to a review/rating. */
   url?: string;
 }
@@ -21,4 +24,6 @@ export interface AotyData {
   year: number;
   recentlyReviewed: AotyAlbumEntry[];
   topOfYear: AotyAlbumEntry[];
+  /** Earlier years' Top 5 lists, saved when the year is changed. Not shown on the page. */
+  archive?: Record<string, AotyAlbumEntry[]>;
 }

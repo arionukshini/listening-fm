@@ -1,315 +1,375 @@
 #!/usr/bin/env node
 /**
- * Updates src/data/aoty.json from env vars (LIST, TITLE, ARTIST, SCORE,
- * URL, ART, YEAR). For bulk updates, set ALBUMS to one pipe-separated entry
- * per line: list | title | artist | score | url | art. Built to be called from the "Update Albums"
- * GitHub Actions workflow (workflow_dispatch form), but runs the same way
- * locally — e.g. for a one-off fix without going through the Actions UI:
+ * Updates src/data/aoty.json. Called by the "Update Albums" workflow, and
+ * runs the same way locally:
  *
  *   LIST=top5 TITLE="..." ARTIST="..." SCORE=90 node scripts/update-aoty.mjs
  *   LIST=remove TITLE="..." ARTIST="..." node scripts/update-aoty.mjs
+ *   YEAR=2027 node scripts/update-aoty.mjs
  *
- * LIST is "recent", "top5", or "remove" (drops that album from both panels).
+ * Inputs (env vars):
+ *   LIST    recent | top5 | remove (remove takes the album off both panels)
+ *   TITLE, ARTIST, SCORE (0-100), URL (AOTY link, optional)
+ *   ART     blank = find the cover automatically; an image URL; a SoundCloud
+ *           page URL (uses that release's cover); "auto" = look it up again;
+ *           "none" = show no cover
+ *   YEAR    year for the Top 5. A different year saves the current Top 5
+ *           under "archive" and starts that year's list (restoring it if
+ *           that year was saved before). Applied before the album changes.
+ *   ALBUMS  bulk mode, one per line: list | title | artist | score | url | art
+ *           (remove | title | artist). Lines apply in the order written; the
+ *           first recent line ends up newest.
  *
- * Cover art: ART may be a direct image URL, or a SoundCloud page URL (its
- * cover is looked up through SoundCloud's public oEmbed). Left blank, the
- * cover is looked up by artist + title via stats.fm (Spotify's catalog),
- * then Apple's iTunes Search — both free, no key. Every entry still missing
- * art is retried on each run, and found covers are saved into aoty.json.
- * Nothing here ever talks to AOTY itself.
- *
- * Set SKIP_ART_LOOKUP=1 to skip all network lookups.
+ * Covers are looked up by artist + title in stats.fm (Spotify's catalog),
+ * then Apple's iTunes Search: both free, no key. Entries still missing a
+ * cover are retried on every run. Nothing here ever talks to AOTY.
+ * SKIP_ART_LOOKUP=1 skips all network lookups.
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const DATA_PATH = fileURLToPath(new URL('../src/data/aoty.json', import.meta.url));
-
 const RECENT_CAP = 3;
 const TOP_CAP = 5;
 
-function fail(message) {
-  console.error(`update-aoty: ${message}`);
-  process.exit(1);
+const env = (name) => (process.env[name] || '').trim();
+const skipLookup = env('SKIP_ART_LOOKUP') === '1';
+
+function writeSummary(text) {
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
-const listInput = (process.env.LIST || '').trim();
-const title = (process.env.TITLE || '').trim();
-const artist = (process.env.ARTIST || '').trim();
-const scoreRaw = process.env.SCORE;
-const url = (process.env.URL || '').trim();
-const art = (process.env.ART || '').trim();
-const yearRaw = (process.env.YEAR || '').trim();
-const albumsInput = (process.env.ALBUMS || '').trim();
-const skipLookup = process.env.SKIP_ART_LOOKUP === '1';
+class InputError extends Error {}
+const fail = (message) => {
+  throw new InputError(message);
+};
 
-const LIST_MAP = { recent: 'recentlyReviewed', top5: 'topOfYear', remove: 'remove' };
+// ---------- input parsing ----------
 
-function parseList(value, context = 'LIST') {
-  const list = LIST_MAP[value];
-  if (!list) fail(`${context} must be "recent", "top5" or "remove" (got "${value}").`);
+// Normalizes for comparing names: case, accents, punctuation and curly quotes don't matter.
+const simplify = (s) =>
+  s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+const key = (e) => `${simplify(e.artist)}::${simplify(e.title)}`;
+const isHttpUrl = (s) => /^https?:\/\/\S+$/i.test(s);
+const isSoundCloud = (s) => /^https?:\/\/(m\.|www\.|on\.)?soundcloud\.(com|app\.goo\.gl)\//i.test(s);
+
+const LISTS = { recent: 'recentlyReviewed', top5: 'topOfYear', remove: 'remove' };
+
+function parseList(value, where) {
+  const list = LISTS[value.toLowerCase()];
+  if (!list) fail(`${where}: list must be recent, top5 or remove (got "${value}").`);
   return list;
 }
 
-function parseScore(value, context = 'SCORE') {
+function parseScore(value, where) {
   const score = Number(value);
-  if (value === undefined || String(value).trim() === '' || !Number.isFinite(score) || score < 0 || score > 100) {
-    fail(`${context} must be a number 0-100 (got "${value ?? ''}").`);
+  if (value === '' || !Number.isFinite(score) || score < 0 || score > 100) {
+    fail(`${where}: score must be a number from 0 to 100 (got "${value}").`);
   }
-  return score;
+  return Math.round(score * 10) / 10;
 }
 
-function makeEntry({ list, title: entryTitle, artist: entryArtist, score: entryScore, url: entryUrl, art: entryArt }) {
-  if (!entryTitle) fail('TITLE is required.');
-  if (!entryArtist) fail('ARTIST is required.');
-  if (list === 'remove') return { title: entryTitle, artist: entryArtist };
+function parseEntry({ list, title, artist, score, url, art }, where) {
+  if (!title) fail(`${where}: album title is missing.`);
+  if (!artist) fail(`${where}: artist is missing.`);
+  if (list === 'remove') return { title, artist };
 
-  const entry = { title: entryTitle, artist: entryArtist, score: parseScore(entryScore) };
-  if (entryUrl) entry.url = entryUrl;
-  if (entryArt) entry.art = entryArt;
+  const entry = { title, artist, score: parseScore(score, where) };
+  if (url) {
+    if (!isHttpUrl(url)) fail(`${where}: url must be a full link starting with https:// (got "${url}").`);
+    entry.url = url;
+  }
+  if (art) {
+    const lower = art.toLowerCase();
+    if (lower === 'auto') entry.artMode = 'auto';
+    else if (lower === 'none') entry.artMode = 'none';
+    else if (isHttpUrl(art)) entry.art = art;
+    else fail(`${where}: art must be a link, "auto" or "none" (got "${art}").`);
+  }
   return entry;
 }
 
 function parseUpdates() {
-  if (!albumsInput) {
-    // Nothing filled in at all: just retry covers for existing entries.
-    // (LIST alone doesn't count: the form always sends its default.)
+  const albums = env('ALBUMS');
+  if (!albums) {
+    const title = env('TITLE');
+    const artist = env('ARTIST');
+    // The form always sends a list, so it only counts with a title or artist.
     if (!title && !artist) return [];
-    const list = parseList(listInput || 'recent');
-    return [{ list, entry: makeEntry({ list, title, artist, score: scoreRaw, url, art }) }];
+    const list = parseList(env('LIST') || 'recent', 'Form');
+    return [
+      {
+        list,
+        entry: parseEntry(
+          { list, title, artist, score: env('SCORE'), url: env('URL'), art: env('ART') },
+          'Form',
+        ),
+      },
+    ];
   }
 
-  const updates = albumsInput
+  const updates = albums
     .split(/\r?\n/)
-    .map((line, index) => ({ line: line.trim(), lineNumber: index + 1 }))
+    .map((line, i) => ({ line: line.trim(), where: `Bulk line ${i + 1}` }))
     .filter(({ line }) => line && !line.startsWith('#'))
-    .map(({ line, lineNumber }) => {
-      const parts = line.split('|').map((part) => part.trim());
-      const [entryList = ''] = parts;
-      const min = entryList === 'remove' ? 3 : 4;
+    .map(({ line, where }) => {
+      const parts = line.split('|').map((p) => p.trim());
+      const list = parseList(parts[0] ?? '', where);
+      const min = list === 'remove' ? 3 : 4;
       if (parts.length < min || parts.length > 6) {
-        fail(`ALBUMS line ${lineNumber} must be: list | title | artist | score | url | art`);
+        fail(`${where}: use "list | title | artist | score | url | art" (got "${line}").`);
       }
-
-      const [, entryTitle, entryArtist, entryScore, entryUrl = '', entryArt = ''] = parts;
-      const list = parseList(entryList, `ALBUMS line ${lineNumber}`);
-      return {
-        list,
-        entry: makeEntry({ list, title: entryTitle, artist: entryArtist, score: entryScore, url: entryUrl, art: entryArt }),
-      };
+      const [, title, artist, score = '', url = '', art = ''] = parts;
+      return { list, entry: parseEntry({ list, title, artist, score, url, art }, where) };
     });
 
-  if (updates.length === 0) fail('ALBUMS did not contain any entries.');
+  if (updates.length === 0) fail('Bulk albums field has no album lines.');
   return updates;
 }
 
-// ---------- cover art lookups (free, no keys) ----------
+function parseYear() {
+  const raw = env('YEAR');
+  if (!raw) return undefined;
+  const year = Number(raw);
+  const max = new Date().getFullYear() + 1;
+  if (!Number.isInteger(year) || year < 1950 || year > max) {
+    fail(`Year must be a year from 1950 to ${max} (got "${raw}").`);
+  }
+  return year;
+}
 
-const simplify = (s) =>
-  s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
-const stripEdition = (s) => s.replace(/\s*[([][^)\]]*[)\]]\s*$/, '').trim();
+// ---------- cover lookups (free, no keys) ----------
 
 async function getJson(href) {
   try {
-    const res = await fetch(href, { headers: { 'User-Agent': 'listening-fm-update-albums' } });
-    if (!res.ok) return undefined;
-    return await res.json();
+    const res = await fetch(href, {
+      headers: { 'User-Agent': 'listening-fm-update-albums' },
+      signal: AbortSignal.timeout(15000),
+    });
+    return res.ok ? await res.json() : undefined;
   } catch {
     return undefined;
   }
 }
 
-const isSoundCloud = (value) => /^https?:\/\/(m\.|www\.)?soundcloud\.com\//i.test(value);
+const stripEdition = (s) => s.replace(/\s*[([][^)\]]*[)\]]\s*$/, '').trim();
+
+/** Exact match first; prefix match only for longer titles, so "U" can't match "Utopia". */
+function pickByTitle(items, nameOf, title) {
+  const want = simplify(title);
+  if (!want) return undefined;
+  return (
+    items.find((i) => simplify(nameOf(i)) === want) ??
+    (want.length >= 4 ? items.find((i) => simplify(nameOf(i)).startsWith(want)) : undefined)
+  );
+}
 
 async function soundCloudCover(pageUrl) {
   const data = await getJson(`https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(pageUrl)}`);
-  // Thumbnails come as -t500x500; -original is the full-size upload.
   return data?.thumbnail_url?.replace(/-t\d+x\d+\./, '-t500x500.');
 }
 
 const statsFmAlbumCache = new Map();
-async function statsFmAlbums(artistName) {
-  const key = simplify(artistName);
-  if (!statsFmAlbumCache.has(key)) {
+function statsFmAlbums(artist) {
+  const k = simplify(artist);
+  if (!statsFmAlbumCache.has(k)) {
     statsFmAlbumCache.set(
-      key,
+      k,
       (async () => {
-        const API = 'https://api.stats.fm/api/v1';
-        const found = await getJson(`${API}/search?query=${encodeURIComponent(artistName)}&type=artist&limit=5`);
-        const match = found?.items?.artists?.find((a) => simplify(a.name) === key);
+        const api = 'https://api.stats.fm/api/v1';
+        const found = await getJson(`${api}/search?query=${encodeURIComponent(artist)}&type=artist&limit=10`);
+        const match = found?.items?.artists?.find((a) => simplify(a.name) === k);
         if (!match) return [];
-        const albums = await getJson(`${API}/artists/${match.id}/albums?limit=500`);
-        return albums?.items ?? [];
+        const albums = await getJson(`${api}/artists/${match.id}/albums?limit=500`);
+        return (albums?.items ?? []).filter((a) => a.image);
       })(),
     );
   }
-  return statsFmAlbumCache.get(key);
+  return statsFmAlbumCache.get(k);
 }
 
-async function statsFmCover(artistName, albumTitle) {
-  const want = simplify(albumTitle);
-  if (!want) return undefined;
-  const albums = await statsFmAlbums(artistName);
-  const hit =
-    albums.find((a) => a.image && simplify(a.name) === want) ??
-    albums.find((a) => a.image && simplify(a.name).startsWith(want));
-  return hit?.image;
+async function statsFmCover(artist, title) {
+  return pickByTitle(await statsFmAlbums(artist), (a) => a.name, title)?.image;
 }
 
-async function itunesCover(artistName, albumTitle) {
-  const params = new URLSearchParams({ term: `${artistName} ${albumTitle}`, entity: 'album', limit: '10' });
+async function itunesCover(artist, title) {
+  const params = new URLSearchParams({ term: `${artist} ${title}`, entity: 'album', limit: '25' });
   const data = await getJson(`https://itunes.apple.com/search?${params}`);
-  const wantArtist = simplify(artistName);
-  const wantAlbum = simplify(albumTitle);
-  const byArtist = (data?.results ?? []).filter((r) => {
-    const a = simplify(r.artistName);
-    return a.includes(wantArtist) || wantArtist.includes(a);
-  });
-  const best =
-    byArtist.find((r) => simplify(r.collectionName) === wantAlbum) ??
-    byArtist.find((r) => simplify(r.collectionName).startsWith(wantAlbum));
-  return best?.artworkUrl100?.replace(/\/\d+x\d+bb\./, '/600x600bb.');
+  const wantArtist = simplify(artist);
+  // Match the artist exactly, or as one of the names on a collab ("Future & Metro Boomin").
+  const byArtist = (data?.results ?? []).filter(
+    (r) =>
+      simplify(r.artistName) === wantArtist ||
+      r.artistName.split(/\s*(?:,|&|\bx\b|\band\b|\bfeat\.?)\s*/i).some((p) => simplify(p) === wantArtist),
+  );
+  return pickByTitle(byArtist, (r) => r.collectionName, title)?.artworkUrl100?.replace(
+    /\/\d+x\d+bb\./,
+    '/600x600bb.',
+  );
 }
 
 /** Returns { art, source } or undefined. */
 async function findCover(entry) {
   if (entry.art && isSoundCloud(entry.art)) {
-    const sc = await soundCloudCover(entry.art);
-    return sc ? { art: sc, source: 'SoundCloud' } : undefined;
+    const art = await soundCloudCover(entry.art);
+    return art ? { art, source: 'SoundCloud' } : undefined;
   }
-  for (const t of [...new Set([entry.title, stripEdition(entry.title)])].filter(Boolean)) {
+  const titles = [...new Set([entry.title, stripEdition(entry.title)])].filter(Boolean);
+  for (const t of titles) {
     const sf = await statsFmCover(entry.artist, t);
-    if (sf) return { art: sf, source: 'stats.fm (Spotify)' };
+    if (sf) return { art: sf, source: 'Spotify (stats.fm)' };
+  }
+  for (const t of titles) {
     const it = await itunesCover(entry.artist, t);
     if (it) return { art: it, source: 'iTunes' };
   }
   return undefined;
 }
 
-// ---------- apply ----------
+// ---------- main ----------
 
-const data = JSON.parse(readFileSync(DATA_PATH, 'utf-8'));
+async function main() {
+  const data = JSON.parse(readFileSync(DATA_PATH, 'utf-8'));
+  data.recentlyReviewed ??= [];
+  data.topOfYear ??= [];
 
-const key = (e) => `${simplify(e.artist)}::${simplify(e.title)}`;
-const updates = parseUpdates();
-const changes = [];
+  const year = parseYear();
+  const updates = parseUpdates();
+  const changes = [];
+  const coverNotes = new Map();
 
-function applyUpdate(list, entry) {
-  const entryKey = key(entry);
-
-  if (list === 'remove') {
-    const before = data.recentlyReviewed.length + data.topOfYear.length;
-    data.recentlyReviewed = data.recentlyReviewed.filter((e) => key(e) !== entryKey);
-    data.topOfYear = data.topOfYear.filter((e) => key(e) !== entryKey);
-    const removed = before - data.recentlyReviewed.length - data.topOfYear.length;
-    changes.push(removed ? `Removed **${entry.title}** by ${entry.artist}` : `⚠️ Nothing to remove for **${entry.title}** by ${entry.artist}`);
-    return;
-  }
-
-  // Re-submitting (e.g. a new score) keeps the earlier spelling, link and cover
-  // unless new ones are given.
-  const previous = [...data.recentlyReviewed, ...data.topOfYear].find((e) => key(e) === entryKey);
-  if (previous) {
-    entry.title = previous.title;
-    entry.artist = previous.artist;
-    if (!entry.url && previous.url) entry.url = previous.url;
-    if (!entry.art && previous.art) entry.art = previous.art;
-  }
-
-  if (list === 'recentlyReviewed') {
-    // Newest first; re-submitting an existing title/artist moves it to the
-    // front instead of creating a duplicate row. In a batch, the first recent
-    // line is the newest, so each recent line goes in after the previous one.
-    const rest = data.recentlyReviewed.filter((e) => key(e) !== entryKey);
-    const at = Math.min(recentInsertAt, rest.length);
-    data.recentlyReviewed = [...rest.slice(0, at), entry, ...rest.slice(at)];
-    recentInsertAt = at + 1;
-    changes.push(`${previous ? 'Updated' : 'Added'} **${entry.title}** by ${entry.artist} (${entry.score}) in Recently Reviewed`);
-  } else {
-    // Ranked by score; re-submitting an existing title/artist updates its
-    // score instead of creating a duplicate row.
-    data.topOfYear = [...data.topOfYear.filter((e) => key(e) !== entryKey), entry]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, TOP_CAP);
-    const kept = data.topOfYear.some((e) => key(e) === entryKey);
+  // Year first, so "year 2027 + a top5 album" lands in 2027's list.
+  if (year !== undefined && year !== data.year) {
+    data.archive ??= {};
+    if (data.topOfYear.length) data.archive[data.year] = data.topOfYear;
+    data.topOfYear = data.archive[year] ?? [];
+    delete data.archive[year];
+    if (Object.keys(data.archive).length === 0) delete data.archive;
     changes.push(
-      kept
-        ? `${previous ? 'Updated' : 'Added'} **${entry.title}** by ${entry.artist} (${entry.score}) in Top ${TOP_CAP}`
-        : `⚠️ **${entry.title}** (${entry.score}) scored too low for the Top ${TOP_CAP}, so it wasn't added`,
+      `Top 5 is now for **${year}**` +
+        (data.topOfYear.length ? ' (restored its saved list)' : ' (fresh list)') +
+        `; ${data.year}'s list is saved in \`archive\``,
     );
-  }
-}
-
-// Lines apply in the order written (so "remove" after "recent" wins).
-let recentInsertAt = 0;
-for (const update of updates) {
-  applyUpdate(update.list, update.entry);
-}
-data.recentlyReviewed = data.recentlyReviewed.slice(0, RECENT_CAP);
-
-if (yearRaw) {
-  const year = Number(yearRaw);
-  if (Number.isInteger(year) && year > 1900) {
     data.year = year;
-    changes.push(`Set year to ${year}`);
-  } else {
-    fail(`YEAR must be a year like 2026 (got "${yearRaw}").`);
+  } else if (year !== undefined) {
+    changes.push(`Year is already ${year}, nothing changed`);
   }
-}
 
-// Resolve covers for every entry that has none yet (or a SoundCloud page link).
-const coverNotes = new Map();
-if (!skipLookup) {
-  for (const entry of [...data.recentlyReviewed, ...data.topOfYear]) {
-    const needsLookup = !entry.art || isSoundCloud(entry.art);
-    if (!needsLookup) {
-      coverNotes.set(key(entry), 'set');
+  let recentInsertAt = 0;
+  for (const { list, entry } of updates) {
+    const k = key(entry);
+    const label = `**${entry.title}** by ${entry.artist}`;
+
+    if (list === 'remove') {
+      const before = data.recentlyReviewed.length + data.topOfYear.length;
+      data.recentlyReviewed = data.recentlyReviewed.filter((e) => key(e) !== k);
+      data.topOfYear = data.topOfYear.filter((e) => key(e) !== k);
+      const removed = before - data.recentlyReviewed.length - data.topOfYear.length;
+      changes.push(removed ? `Removed ${label}` : `⚠️ ${label} wasn't on either panel, nothing removed`);
       continue;
     }
-    const found = await findCover(entry);
-    if (found) {
-      entry.art = found.art;
-      coverNotes.set(key(entry), found.source);
+
+    // Re-submitting keeps the saved spelling, link and cover unless new ones are given.
+    const previous = [...data.recentlyReviewed, ...data.topOfYear].find((e) => key(e) === k);
+    const { artMode, ...fields } = entry;
+    const next = { ...fields };
+    if (previous) {
+      next.title = previous.title;
+      next.artist = previous.artist;
+      if (!next.url && previous.url) next.url = previous.url;
+      if (!next.art && !artMode && previous.art !== undefined) next.art = previous.art;
+    }
+    if (artMode === 'none') next.art = null;
+    if (artMode === 'auto') coverNotes.set(k, 'refind');
+    const savedLabel = `**${next.title}** by ${next.artist}`;
+    // Put fields in a tidy order.
+    const tidy = { title: next.title, artist: next.artist, score: next.score };
+    if (next.url) tidy.url = next.url;
+    if (next.art !== undefined) tidy.art = next.art;
+
+    if (list === 'recentlyReviewed') {
+      const rest = data.recentlyReviewed.filter((e) => key(e) !== k);
+      const at = Math.min(recentInsertAt, rest.length);
+      data.recentlyReviewed = [...rest.slice(0, at), tidy, ...rest.slice(at)];
+      recentInsertAt = at + 1;
+      changes.push(`${previous ? 'Updated' : 'Added'} ${savedLabel} (${tidy.score}) in Recently Reviewed`);
     } else {
-      if (entry.art && isSoundCloud(entry.art)) delete entry.art;
-      coverNotes.set(key(entry), 'missing');
+      const ranked = [...data.topOfYear.filter((e) => key(e) !== k), tidy].sort((a, b) => b.score - a.score);
+      data.topOfYear = ranked.slice(0, TOP_CAP);
+      const rank = data.topOfYear.findIndex((e) => key(e) === k);
+      const bumped = ranked.slice(TOP_CAP).filter((e) => key(e) !== k);
+      if (rank === -1) {
+        changes.push(`⚠️ ${savedLabel} (${tidy.score}) scored too low for the Top ${TOP_CAP}, so it wasn't added`);
+      } else {
+        changes.push(`${previous ? 'Updated' : 'Added'} ${savedLabel} (${tidy.score}) at #${rank + 1} in Top ${TOP_CAP}`);
+        for (const b of bumped) changes.push(`${b.title} by ${b.artist} dropped out of the Top ${TOP_CAP}`);
+      }
     }
   }
-}
+  data.recentlyReviewed = data.recentlyReviewed.slice(0, RECENT_CAP);
 
-writeFileSync(DATA_PATH, JSON.stringify(data, null, 2) + '\n');
+  // Covers: fill in anything missing, SoundCloud links, and "auto" requests.
+  if (!skipLookup) {
+    for (const entry of [...data.recentlyReviewed, ...data.topOfYear]) {
+      const k = key(entry);
+      const wanted = coverNotes.get(k) === 'refind' || entry.art === undefined || isSoundCloud(entry.art ?? '');
+      if (entry.art === null || !wanted) continue;
+      if (coverNotes.get(k) === 'refind') delete entry.art;
+      const found = await findCover(entry);
+      if (found) {
+        entry.art = found.art;
+        coverNotes.set(k, found.source);
+      } else {
+        if (entry.art && isSoundCloud(entry.art)) delete entry.art;
+        coverNotes.set(k, 'missing');
+      }
+    }
+  }
 
-// ---------- report ----------
+  writeFileSync(DATA_PATH, JSON.stringify(data, null, 2) + '\n');
 
-const coverLabel = (e) => {
-  const note = coverNotes.get(key(e)) ?? (e.art ? 'set' : 'missing');
-  if (note === 'missing') return '❌ none found: add an image or SoundCloud link in `art`';
-  if (note === 'set') return '✅ kept';
-  return `✅ ${note}`;
-};
-const thumb = (e) => (e.art ? `<img src="${e.art}" width="48" height="48">` : '');
-const table = (rows, ranked) =>
-  [
-    `| ${ranked ? '# | ' : ''}Cover | Album | Artist | Score | Cover source |`,
-    `|${ranked ? '---|' : ''}---|---|---|---|---|`,
-    ...rows.map(
-      (e, i) =>
-        `| ${ranked ? `${i + 1} | ` : ''}${thumb(e)} | ${e.url ? `[${e.title}](${e.url})` : e.title} | ${e.artist} | ${e.score} | ${coverLabel(e)} |`,
-    ),
+  // ---------- report ----------
+  const coverLabel = (e) => {
+    if (e.art === null) return '➖ none (set to "none")';
+    const note = coverNotes.get(key(e));
+    if (!e.art) return '❌ not found: put an image or SoundCloud link in art';
+    return note && note !== 'refind' && note !== 'missing' ? `✅ ${note}` : '✅ saved';
+  };
+  const thumb = (e) => (e.art ? `<img src="${e.art}" width="48" height="48">` : '');
+  const name = (e) => (e.url ? `[${e.title}](${e.url})` : e.title);
+  const table = (rows, ranked) =>
+    rows.length === 0
+      ? '_Empty._'
+      : [
+          `| ${ranked ? '# | ' : ''}Cover | Album | Artist | Score | Cover |`,
+          `|${ranked ? '---|' : ''}---|---|---|---|---|`,
+          ...rows.map(
+            (e, i) =>
+              `| ${ranked ? `${i + 1} | ` : ''}${thumb(e)} | ${name(e)} | ${e.artist} | ${e.score} | ${coverLabel(e)} |`,
+          ),
+        ].join('\n');
+
+  const summary = [
+    '## Update Albums',
+    '',
+    changes.length ? changes.map((c) => `- ${c}`).join('\n') : '- No album changes, only retried missing covers.',
+    '',
+    '### Recently Reviewed',
+    table(data.recentlyReviewed, false),
+    '',
+    `### Top Albums of ${data.year}`,
+    table(data.topOfYear, true),
+    '',
   ].join('\n');
 
-const summary = [
-  '## Update Albums',
-  '',
-  changes.length ? changes.map((c) => `- ${c}`).join('\n') : '- No album changes, only retried missing covers.',
-  '',
-  '### Recently Reviewed',
-  table(data.recentlyReviewed, false),
-  '',
-  `### Top Albums of ${data.year}`,
-  table(data.topOfYear, true),
-  '',
-].join('\n');
+  console.log(summary.replace(/<img[^>]*>/g, ''));
+  writeSummary(summary);
+}
 
-console.log(summary.replace(/<img[^>]*>/g, ''));
-if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+main().catch((err) => {
+  const message = err instanceof InputError ? err.message : `Unexpected error: ${err?.stack || err}`;
+  console.error(`::error::${message.split('\n')[0]}`);
+  if (!(err instanceof InputError)) console.error(message);
+  writeSummary(`## ❌ Update Albums failed\n\n${message.split('\n')[0]}\n\nNothing was changed. Fix the field above and run it again.`);
+  process.exit(1);
+});

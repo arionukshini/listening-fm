@@ -63,9 +63,10 @@ async function lookupStatsFm(artist: string, album: string): Promise<string | un
   const albums = await statsFmAlbums(artist);
   const want = simplify(album);
   if (!want) return undefined;
+  // Prefix matches only for longer titles, so "U" can't match "Utopia".
   const hit =
     albums.find((a) => a.image && simplify(a.name) === want) ??
-    albums.find((a) => a.image && simplify(a.name).startsWith(want));
+    (want.length >= 4 ? albums.find((a) => a.image && simplify(a.name).startsWith(want)) : undefined);
   return hit?.image;
 }
 
@@ -88,9 +89,12 @@ async function lookupItunes(artist: string, album: string): Promise<string | und
       const a = simplify(r.artistName);
       return a.includes(wantArtist) || wantArtist.includes(a);
     });
+    // Exact title first; prefix only for longer titles, so "c" can't match "Cold".
     const best =
-      byArtist.find((r) => simplify(r.collectionName).startsWith(wantAlbum)) ??
-      byArtist.find((r) => simplify(r.collectionName).includes(wantAlbum));
+      byArtist.find((r) => simplify(r.collectionName) === wantAlbum) ??
+      (wantAlbum.length >= 4
+        ? byArtist.find((r) => simplify(r.collectionName).startsWith(wantAlbum))
+        : undefined);
     // artworkUrl100 can be upscaled by editing the size segment.
     return best?.artworkUrl100?.replace(/\/\d+x\d+bb\./, '/600x600bb.');
   } catch {

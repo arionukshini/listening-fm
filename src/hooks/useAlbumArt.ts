@@ -28,7 +28,8 @@ export function useAlbumArt(entries: AotyAlbumEntry[]): Record<string, string> {
     // flag would drop results for lookups the next run then skips (this hit
     // every entry under React StrictMode). Only ignore results once unmounted.
     entries
-      .filter((entry) => !entry.art)
+      // undefined = not looked up yet; null = deliberately no cover.
+      .filter((entry) => entry.art === undefined || entry.art === '')
       .forEach((entry) => {
         const key = albumArtKey(entry);
         if (attempted.current.has(key)) return;
